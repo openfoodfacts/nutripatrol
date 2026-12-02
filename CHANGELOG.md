@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.2](https://github.com/openfoodfacts/nutripatrol/compare/v1.5.1...v1.5.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **api:** validate ticket pagination parameters ([#204](https://github.com/openfoodfacts/nutripatrol/issues/204)) ([4d7a854](https://github.com/openfoodfacts/nutripatrol/commit/4d7a854fb5ac06f385e2d4cb2f34b81e9f8b3e48)), closes [#203](https://github.com/openfoodfacts/nutripatrol/issues/203)
+
 ## [1.5.1](https://github.com/openfoodfacts/nutripatrol/compare/v1.5.0...v1.5.1) (2026-11-25)
 
 
