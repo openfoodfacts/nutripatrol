@@ -15,10 +15,12 @@ from starlette.requests import Request
 from app import moderation_api as moderation_module
 from app.api import app
 from app.middleware.auth import ModeratorSession, moderator_session
-from app.off_api import OFFAPIError
+from app.off_api import OFFAPIError, OFFCredentials
 
 BARCODE = "3017620422003"
-SESSION = ModeratorSession(user_id="a-moderator", session_cookie="a-session-cookie")
+SESSION = ModeratorSession(
+    user_id="a-moderator", credentials=OFFCredentials(session_cookie="a-session-cookie")
+)
 
 
 class Client:
@@ -94,7 +96,7 @@ def test_delete_images(client, off_call):
     args, kwargs = calls["delete_images"]
     assert args[0] == BARCODE
     assert args[1] == [1, 2]
-    assert args[3] == SESSION.session_cookie
+    assert args[3] == SESSION.credentials
 
 
 def test_move_images_to_the_same_product_is_rejected(client, off_call):

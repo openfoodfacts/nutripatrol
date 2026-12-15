@@ -1,16 +1,20 @@
 import asyncio
 import hashlib
+import hmac
 import os
 from enum import StrEnum, auto
+from functools import lru_cache
 from typing import NamedTuple
 from urllib.parse import urlparse, urlunparse
 
 import httpx
+import jwt
 from fastapi import HTTPException, Request
 from fastapi_cache.decorator import cache
 from openfoodfacts.utils import get_logger
 
 from app.config import settings
+from app.off_api import OFFCredentials
 
 logger = get_logger(__name__)
 
@@ -38,14 +42,17 @@ def generate_cache_key(func, namespace: str = "", *, args=(), kwargs=None, **_) 
     positionally keys every entry on the function and namespace alone, so the
     first verdict cached would be served for every session cookie - including
     made-up ones - until it expires.
+
+    Shared by the auth.pl verdict (keyed by session cookie) and the Keycloak
+    permissions (keyed by access token); the namespace keeps them apart.
     """
     try:
-        session_cookie = args[0]
+        credential = args[0]  # the session cookie, or the access token
         auth_base_url = args[1]
     except IndexError:
         raise ValueError("Missing required parameters for cache key (positional args)")
 
-    key_raw = f"{auth_base_url}:{session_cookie}"
+    key_raw = f"{auth_base_url}:{credential}"
     return f"{namespace or 'user-data'}:" + hashlib.sha256(key_raw.encode()).hexdigest()
 
 
@@ -146,17 +153,19 @@ async def _authenticate(request: Request, user_status: UserStatus) -> Authentica
             raise HTTPException(status_code=403, detail="User is not a moderator")
         return dev_user
 
-    # Check for bearer token in Authorization header
-    # Currently, this is only for robotoff
-    auth_header = request.headers.get("Authorization")
-    if auth_header and auth_header.startswith("Bearer "):
-        # Check if hashed token matches the env variable
-        token = auth_header.split(" ")[1]
-        hashed_token = hashlib.sha256(token.encode()).hexdigest()
-        hashed_env_token = hashlib.sha256(
-            os.getenv("AUTH_BEARER_TOKEN_ROBOTOFF").encode()
-        ).hexdigest()
-        if hashed_token != hashed_env_token:
+    # A bearer token is either a Keycloak access token, from a user signed in
+    # through openfoodfacts-auth, or Robotoff's static token.
+    token = _bearer_token(request)
+    if token is not None and _is_keycloak_token(token):
+        user = await _keycloak_user(token, get_auth_server(request))
+        _check_user_status(user, user_status)
+        return user
+    if token is not None:
+        robotoff_token = os.getenv("AUTH_BEARER_TOKEN_ROBOTOFF")
+        # An unset token must turn every bearer token away, not crash.
+        if not robotoff_token or not hmac.compare_digest(
+            token.encode(), robotoff_token.encode()
+        ):
             raise HTTPException(status_code=403, detail="Invalid bearer token")
         # The bearer token skips the `user_status` check entirely, so it has
         # always satisfied `isModerator` as well: it is reported as a
@@ -195,31 +204,162 @@ async def _authenticate(request: Request, user_status: UserStatus) -> Authentica
     return AuthenticatedUser(user_id, is_moderator)
 
 
+def _check_user_status(user: AuthenticatedUser, user_status: UserStatus) -> None:
+    """Turn away a signed-in user who is not allowed in, or raise."""
+    if user_status == UserStatus.isModerator and not user.is_moderator:
+        raise HTTPException(status_code=403, detail="User is not a moderator")
+
+
+def _bearer_token(request: Request) -> str | None:
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        return auth_header.removeprefix("Bearer ").strip()
+    return None
+
+
+def _is_keycloak_token(token: str) -> bool:
+    """Whether `token` is to be checked as a Keycloak access token.
+
+    Keycloak access tokens are JWTs - three dot-separated parts - and
+    Robotoff's static token is not. Only when Keycloak is configured: without
+    it, a JWT is just a bearer token that is not Robotoff's, and is turned away
+    as such.
+    """
+    return bool(settings.keycloak_issuer) and token.count(".") == 2
+
+
 class ModeratorSession(NamedTuple):
-    """A moderator, and the session we act on their behalf with."""
+    """A moderator, and the credentials we act on their behalf with."""
 
     user_id: str
-    session_cookie: str
+    credentials: OFFCredentials
 
 
 async def moderator_session(request: Request) -> ModeratorSession:
-    """Authenticate a moderator and return their Open Food Facts session.
+    """Authenticate a moderator and return their Open Food Facts credentials.
 
     Used by the endpoints that write to Open Food Facts on the moderator's
-    behalf: they need the session cookie itself, not just the user id, so that
-    Open Food Facts applies its own permission checks and attributes the edit
-    to the moderator. This rules out the Robotoff bearer token, which
-    authenticates a machine with no Open Food Facts session behind it.
+    behalf: they need the moderator's own credentials, not just the user id,
+    so that Open Food Facts applies its own permission checks and attributes
+    the edit to the moderator. That is either their session cookie or their
+    Keycloak access token, which Open Food Facts accepts just the same. This
+    rules out the Robotoff bearer token, which authenticates a machine with no
+    Open Food Facts account behind it.
     """
     user_id = await auth_dependency(request, UserStatus.isModerator)
+    token = _bearer_token(request)
+    if token is not None and _is_keycloak_token(token):
+        return ModeratorSession(user_id, OFFCredentials(access_token=token))
     session_cookie = request.cookies.get("session")
-    if not session_cookie:
+    if not session_cookie or token is not None:
         raise HTTPException(
             status_code=401,
             detail="This action is performed on Open Food Facts on your behalf, "
-            "and requires an Open Food Facts session cookie",
+            "and requires an Open Food Facts session cookie or Keycloak access "
+            "token",
         )
-    return ModeratorSession(user_id, session_cookie)
+    return ModeratorSession(user_id, OFFCredentials(session_cookie=session_cookie))
+
+
+async def _keycloak_user(token: str, auth_server: str) -> AuthenticatedUser:
+    """Authenticate a Keycloak access token, and report whether it moderates.
+
+    The token is checked here, against the realm's signing keys - expiry
+    included, which matters because the permissions below are cached. Who the
+    user is and whether they moderate is then asked of Open Food Facts, with
+    the same token: the moderator flag still lives in Product Opener, not in
+    Keycloak (openfoodfacts/openfoodfacts-auth#52), and Product Opener's user
+    id is the one every flag and ticket action is recorded under.
+    """
+    claims = await asyncio.to_thread(_decode_keycloak_token, token)
+    permissions_url = auth_server.rstrip("/") + "/api/v3/current-user/permissions"
+    permissions = await _get_permissions_cached(token, permissions_url)
+    user_data = permissions.get("user") or {}
+    user_id = user_data.get("userid") or claims.get("preferred_username", "")
+    if not user_id:
+        logger.warning("No user id for an authenticated Keycloak token")
+    return AuthenticatedUser(user_id, is_moderator=user_data.get("moderator") == 1)
+
+
+def _keycloak_jwks_url() -> str:
+    if settings.keycloak_jwks_url:
+        return settings.keycloak_jwks_url
+    return settings.keycloak_issuer.rstrip("/") + "/protocol/openid-connect/certs"
+
+
+@lru_cache
+def _jwks_client(jwks_url: str) -> jwt.PyJWKClient:
+    """One client per key set, so that its key cache outlives a request."""
+    return jwt.PyJWKClient(jwks_url, timeout=5)
+
+
+def _decode_keycloak_token(token: str) -> dict:
+    """Check a Keycloak access token and return its claims, or raise.
+
+    Blocking - it may fetch the realm's signing keys - so run it in a thread.
+    """
+    jwks_url = _keycloak_jwks_url()
+    try:
+        signing_key = _jwks_client(jwks_url).get_signing_key_from_jwt(token)
+    except jwt.PyJWKClientConnectionError as exc:
+        raise _auth_server_error(
+            jwks_url, f"could not fetch its signing keys ({exc})"
+        ) from exc
+    except jwt.PyJWTError as exc:
+        # A malformed token, or one signed by a key the realm does not have.
+        raise HTTPException(status_code=401, detail="Invalid access token") from exc
+    try:
+        return jwt.decode(
+            token,
+            key=signing_key,
+            algorithms=["RS256"],
+            audience=settings.keycloak_audience,
+            issuer=settings.keycloak_issuer.rstrip("/"),
+            options={"require": ["exp", "iss", "aud"]},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(status_code=401, detail="Expired access token") from exc
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=401, detail="Invalid access token") from exc
+
+
+# Keycloak access tokens live five minutes, and the token is part of the key,
+# so an entry cannot outlive its token by much - and the token's expiry is
+# checked before the cache is consulted.
+@cache(key_builder=generate_cache_key, namespace="user-permissions", expire=5 * 60)
+async def _get_permissions_cached(access_token: str, permissions_url: str) -> dict:
+    return await _fetch_permissions(access_token, permissions_url)
+
+
+async def _fetch_permissions(access_token: str, permissions_url: str) -> dict:
+    """Ask Open Food Facts who owns `access_token`, and if they moderate."""
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                permissions_url, headers={"Authorization": f"Bearer {access_token}"}
+            )
+    except httpx.HTTPError as exc:
+        reason = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        raise _auth_server_error(
+            permissions_url, f"could not reach it ({reason})"
+        ) from exc
+
+    # The token passed our own check, so a refusal here means Open Food Facts
+    # does not know the account behind it.
+    if response.status_code in (401, 403):
+        raise HTTPException(status_code=401, detail="Invalid access token")
+    if response.status_code != 200:
+        raise _auth_server_error(
+            permissions_url, f"it answered HTTP {response.status_code}"
+        )
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise _auth_server_error(
+            permissions_url,
+            "it answered with something other than JSON "
+            f"({response.headers.get('content-type', 'no content type')})",
+        ) from exc
 
 
 @cache(key_builder=generate_cache_key, namespace="user-data", expire=60 * 60)
@@ -278,7 +418,7 @@ def _auth_server_error(auth_base_url: str, problem: str) -> HTTPException:
     (see app.off_api.OFFAPIError).
     """
     message = (
-        "Could not check your Open Food Facts session: the auth server at "
+        "Could not check your Open Food Facts sign-in: the auth server at "
         f"{auth_base_url} failed - {problem}"
     )
     logger.error(message)

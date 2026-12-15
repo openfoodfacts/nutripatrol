@@ -106,11 +106,11 @@ Closing a ticket only records what a moderator decided; acting on it means editi
 - `PATCH /products/{barcode}`: edit product fields.
 - `POST /products/{barcode}/obsolete`: mark a product as no longer sold, or un-mark it.
 
-They are all performed **on behalf of the moderator**: their Open Food Facts session cookie is forwarded, so Open Food Facts applies its own permission checks and records the edit under their name. They therefore require a session cookie, and cannot be called with the Robotoff bearer token.
+They are all performed **on behalf of the moderator**: their Open Food Facts credentials (session cookie or Keycloak access token) are forwarded, so Open Food Facts applies its own permission checks and records the edit under their name. They therefore require one of those, and cannot be called with the Robotoff bearer token.
 
 ## Who sees what
 
-Every endpoint requires an Open Food Facts session. Moderators see everything. Any other logged-in user follows their own reports, and only those:
+Every endpoint requires an Open Food Facts account, signed in either with the Open Food Facts `session` cookie or with a Keycloak access token from openfoodfacts-auth sent as `Authorization: Bearer <token>`. Moderators see everything. Any other logged-in user follows their own reports, and only those:
 
 - `GET /flags` and `GET /flags/{flag_id}`: the flags they raised. Someone else's flag answers `404`, the same as a flag that does not exist.
 - `GET /tickets` and `GET /tickets/{ticket_id}`: the tickets one of their flags is attached to. A ticket gathers the flags of everyone who reported the same product or image, so reaching it through one's own flag does not hand over the others: `POST /flags/batch` returns, of a shared ticket, only the caller's own flag.
@@ -992,7 +992,7 @@ def move_ticket_product(
             ticket.barcode,
             {"product_type": PRODUCT_TYPE_BY_FLAVOR[body.flavor]},
             ticket.flavor,
-            session.session_cookie,
+            session.credentials,
             comment=body.comment,
         )
         logger.info(

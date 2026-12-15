@@ -49,6 +49,21 @@ class Settings(BaseSettings):
     # it is impersonation by header, with nothing to stop a caller claiming
     # moderator rights.
     auth_dev_users: bool = False
+    # The Open Food Facts Keycloak realm (openfoodfacts-auth) whose access
+    # tokens we accept as `Authorization: Bearer <token>`, alongside the Open
+    # Food Facts session cookie - e.g.
+    # https://auth.openfoodfacts.org/realms/openfoodfacts. Unset, Keycloak
+    # tokens are not accepted at all (see app.middleware.auth).
+    keycloak_issuer: str | None = None
+    # The audience those tokens must carry. Keycloak puts "account" in every
+    # access token of a user with the default roles, which is what the other
+    # Open Food Facts services check too.
+    keycloak_audience: str = "account"
+    # Where to fetch the realm's signing keys, when it is not the standard
+    # Keycloak location under `keycloak_issuer`. Only useful in local dev,
+    # where the issuer in the tokens is a host name the API container cannot
+    # reach.
+    keycloak_jwks_url: str | None = None
     migration_dir: Path = PROJECT_DIR / "migrations"
 
 

@@ -103,7 +103,7 @@ def delete_product_images(
     Open Food Facts moves them to the trash rather than erasing them, so the
     action can be reviewed afterwards.
     """
-    payload = delete_images(barcode, body.imgids, body.flavor, session.session_cookie)
+    payload = delete_images(barcode, body.imgids, body.flavor, session.credentials)
     logger.info("%s deleted images %s of %s", session.user_id, body.imgids, barcode)
     return ImageActionResponse(
         barcode=barcode,
@@ -132,7 +132,7 @@ def move_product_images(
         body.imgids,
         body.move_to,
         body.flavor,
-        session.session_cookie,
+        session.credentials,
         copy_data=body.copy_data,
     )
     logger.info(
@@ -174,7 +174,7 @@ def delete_off_product(
     Open Food Facts flags the product as deleted rather than erasing it: a
     moderator can undo it from the product edit form.
     """
-    delete_product(barcode, body.comment, body.flavor, session.session_cookie)
+    delete_product(barcode, body.comment, body.flavor, session.credentials)
     logger.info("%s deleted product %s", session.user_id, barcode)
     return ProductActionResponse(barcode=barcode)
 
@@ -206,7 +206,7 @@ def change_product_barcode(
         raise HTTPException(
             status_code=400, detail="The new barcode is the current one"
         )
-    change_barcode(barcode, body.new_barcode, body.flavor, session.session_cookie)
+    change_barcode(barcode, body.new_barcode, body.flavor, session.credentials)
     logger.info(
         "%s changed barcode %s to %s", session.user_id, barcode, body.new_barcode
     )
@@ -252,7 +252,7 @@ def update_off_product(
         barcode,
         body.fields,
         body.flavor,
-        session.session_cookie,
+        session.credentials,
         comment=body.comment,
         lc=body.lc,
     )
@@ -287,7 +287,7 @@ def set_product_obsolete(
         # string, not as a boolean.
         {"obsolete": "on" if body.obsolete else ""},
         body.flavor,
-        session.session_cookie,
+        session.credentials,
         comment=body.comment,
     )
     logger.info("%s set obsolete=%s on %s", session.user_id, body.obsolete, barcode)

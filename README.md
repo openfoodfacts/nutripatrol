@@ -104,6 +104,22 @@ those endpoints answer 401 without one, and need the setup below.
 id, and moderator rights with it. It must stay unset outside a developer's own
 machine.
 
+### Keycloak access tokens (openfoodfacts-auth)
+
+Besides the Open Food Facts session cookie, the API accepts an access token
+from the Open Food Facts Keycloak, sent as `Authorization: Bearer <token>`,
+once `KEYCLOAK_ISSUER` names the realm (see `.env`). The token is checked
+against the realm's signing keys, issuer, audience (`KEYCLOAK_AUDIENCE`,
+`account` by default) and expiry. Who the user is and whether they moderate
+is then asked of Product Opener with the same token
+(`/api/v3/current-user/permissions`), since moderator rights are not in
+Keycloak yet. The `/products/{barcode}/...` endpoints forward that token to
+Open Food Facts in place of the session cookie.
+
+```console
+curl -H "Authorization: Bearer $ACCESS_TOKEN" http://localhost:8000/api/v1/tickets
+```
+
 ### To test with a global instance of Product Opener
 
 In .env file uncomment the AUTH_SERVER_STATIC variable.

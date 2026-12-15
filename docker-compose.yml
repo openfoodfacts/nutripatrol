@@ -14,6 +14,9 @@ x-api-common: &api-common
     - AUTH_SERVER_STATIC
     - AUTH_DEV_USERS
     - AUTH_BEARER_TOKEN_ROBOTOFF
+    - KEYCLOAK_ISSUER
+    - KEYCLOAK_AUDIENCE
+    - KEYCLOAK_JWKS_URL
   networks:
     - default
 
