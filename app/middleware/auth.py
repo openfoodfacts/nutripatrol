@@ -29,8 +29,16 @@ class UserStatus(StrEnum):
     isLoggedIn = auto()
 
 
-def generate_cache_key(*args, **kwargs) -> str:
-    # Expecting session_cookie at position 0, auth_base_url at position 1
+def generate_cache_key(func, namespace: str = "", *, args=(), kwargs=None, **_) -> str:
+    """Key a cached auth verdict by the credential it was derived from.
+
+    fastapi-cache calls a key builder as `key_builder(func, namespace,
+    request=..., response=..., args=..., kwargs=...)`: the cached function's
+    own arguments come in `args`, not as positional arguments. Reading them
+    positionally keys every entry on the function and namespace alone, so the
+    first verdict cached would be served for every session cookie - including
+    made-up ones - until it expires.
+    """
     try:
         session_cookie = args[0]
         auth_base_url = args[1]
@@ -38,7 +46,7 @@ def generate_cache_key(*args, **kwargs) -> str:
         raise ValueError("Missing required parameters for cache key (positional args)")
 
     key_raw = f"{auth_base_url}:{session_cookie}"
-    return "user-data:" + hashlib.md5(key_raw.encode()).hexdigest()
+    return f"{namespace or 'user-data'}:" + hashlib.sha256(key_raw.encode()).hexdigest()
 
 
 def get_auth_server(request: Request):
