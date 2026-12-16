@@ -170,7 +170,21 @@ def test_without_keycloak_configured_a_jwt_is_just_a_wrong_bearer_token(
 def test_an_unset_robotoff_token_rejects_rather_than_crashes(keycloak, monkeypatch):
     monkeypatch.delenv("AUTH_BEARER_TOKEN_ROBOTOFF")
 
+    # Not Robotoff's, so checked as a Keycloak token - and not one.
+    assert status_of(bearer("anything")) == 401
+    monkeypatch.setattr(settings, "keycloak_issuer", None)
     assert status_of(bearer("anything")) == 403
+
+
+def test_robotoff_token_is_recognised_whatever_it_looks_like(keycloak, monkeypatch):
+    """Robotoff's token is compared first, so even one shaped like a JWT is
+    never mistaken for a Keycloak token."""
+    monkeypatch.setenv("AUTH_BEARER_TOKEN_ROBOTOFF", "looks.like.ajwt")
+
+    user = authenticate(bearer("looks.like.ajwt"), UserStatus.isModerator)
+
+    assert user == auth.AuthenticatedUser("robotoff", is_moderator=True)
+    assert keycloak.asked == []
 
 
 def test_a_moderator_acts_on_open_food_facts_with_their_token(keycloak):

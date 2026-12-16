@@ -153,25 +153,21 @@ async def _authenticate(request: Request, user_status: UserStatus) -> Authentica
             raise HTTPException(status_code=403, detail="User is not a moderator")
         return dev_user
 
-    # A bearer token is either a Keycloak access token, from a user signed in
-    # through openfoodfacts-auth, or Robotoff's static token.
+    # A bearer token is either Robotoff's static token or, failing that, a
+    # Keycloak access token from a user signed in through openfoodfacts-auth.
     token = _bearer_token(request)
-    if token is not None and _is_keycloak_token(token):
-        user = await _keycloak_user(token, get_auth_server(request))
-        _check_user_status(user, user_status)
-        return user
-    if token is not None:
-        robotoff_token = os.getenv("AUTH_BEARER_TOKEN_ROBOTOFF")
-        # An unset token must turn every bearer token away, not crash.
-        if not robotoff_token or not hmac.compare_digest(
-            token.encode(), robotoff_token.encode()
-        ):
-            raise HTTPException(status_code=403, detail="Invalid bearer token")
-        # The bearer token skips the `user_status` check entirely, so it has
+    if token is not None and _is_robotoff_token(token):
+        # The Robotoff token skips the `user_status` check entirely, so it has
         # always satisfied `isModerator` as well: it is reported as a
         # moderator so that the endpoints which filter on that keep serving
         # Robotoff everything, as they did before they could tell.
         return AuthenticatedUser("robotoff", is_moderator=True)
+    if token is not None:
+        if not settings.keycloak_issuer:
+            raise HTTPException(status_code=403, detail="Invalid bearer token")
+        user = await _keycloak_user(token, get_auth_server(request))
+        _check_user_status(user, user_status)
+        return user
 
     # If no bearer token is provided, we check for session cookie
     # Check for session cookie
@@ -217,15 +213,15 @@ def _bearer_token(request: Request) -> str | None:
     return None
 
 
-def _is_keycloak_token(token: str) -> bool:
-    """Whether `token` is to be checked as a Keycloak access token.
+def _is_robotoff_token(token: str) -> bool:
+    """Whether `token` is Robotoff's static token.
 
-    Keycloak access tokens are JWTs - three dot-separated parts - and
-    Robotoff's static token is not. Only when Keycloak is configured: without
-    it, a JWT is just a bearer token that is not Robotoff's, and is turned away
-    as such.
+    An unset AUTH_BEARER_TOKEN_ROBOTOFF matches nothing, rather than crashing.
     """
-    return bool(settings.keycloak_issuer) and token.count(".") == 2
+    robotoff_token = os.getenv("AUTH_BEARER_TOKEN_ROBOTOFF")
+    return bool(robotoff_token) and hmac.compare_digest(
+        token.encode(), robotoff_token.encode()
+    )
 
 
 class ModeratorSession(NamedTuple):
@@ -248,7 +244,9 @@ async def moderator_session(request: Request) -> ModeratorSession:
     """
     user_id = await auth_dependency(request, UserStatus.isModerator)
     token = _bearer_token(request)
-    if token is not None and _is_keycloak_token(token):
+    # Authenticated with a bearer token that is not Robotoff's: it is a
+    # Keycloak access token, already checked.
+    if token is not None and not _is_robotoff_token(token):
         return ModeratorSession(user_id, OFFCredentials(access_token=token))
     session_cookie = request.cookies.get("session")
     if not session_cookie or token is not None:
