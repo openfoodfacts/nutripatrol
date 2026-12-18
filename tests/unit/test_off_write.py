@@ -17,6 +17,7 @@ from app import off_api
 from app.config import settings
 from app.off_api import (
     OFFAPIError,
+    OFFCredentials,
     change_barcode,
     delete_images,
     delete_product,
@@ -24,7 +25,7 @@ from app.off_api import (
     update_product,
 )
 
-SESSION = "a-session-cookie"
+SESSION = OFFCredentials(session_cookie="a-session-cookie")
 
 
 def make_response(status_code=200, json_body=None, headers=None):
@@ -90,10 +91,26 @@ def test_delete_images_sends_the_move_to_trash_form(off):
         "copy_data_override": "false",
     }
     # The edit is made on the moderator's behalf, not NutriPatrol's.
-    assert call["cookies"] == {"session": SESSION}
+    assert call["cookies"] == {"session": "a-session-cookie"}
+    assert "Authorization" not in call["headers"]
     # See _request(): a redirect must never carry the session cookie onwards.
     assert call["allow_redirects"] is False
     assert result["images"] == [{"imgid": 3}]
+
+
+def test_a_keycloak_token_is_forwarded_instead_of_a_cookie(off):
+    """A moderator signed in through Keycloak has no session cookie: their
+    access token is what Open Food Facts attributes the edit to."""
+    off.will_reply(json_body={"status": "ok", "images": []})
+
+    delete_images(
+        "3017620422003", [1], Flavor.off, OFFCredentials(access_token="a.jwt.token")
+    )
+
+    call = off.call
+    assert call["cookies"] == {}
+    assert call["headers"]["Authorization"] == "Bearer a.jwt.token"
+    assert call["headers"]["User-Agent"] == off_api.USER_AGENT
 
 
 def test_move_images_targets_the_destination_barcode(off):

@@ -16,11 +16,13 @@ from app import api as api_module
 from app.api import app
 from app.middleware.auth import ModeratorSession, moderator_session
 from app.models import FlagModel, ModeratorActionModel, TicketCommentModel, TicketModel
-from app.off_api import OFFAPIError
+from app.off_api import OFFAPIError, OFFCredentials
 
 BARCODE = "3017620422003"
 MODELS = [TicketModel, FlagModel, ModeratorActionModel, TicketCommentModel]
-SESSION = ModeratorSession(user_id="a-moderator", session_cookie="a-session-cookie")
+SESSION = ModeratorSession(
+    user_id="a-moderator", credentials=OFFCredentials(session_cookie="a-session-cookie")
+)
 
 
 @pytest.fixture
@@ -92,7 +94,7 @@ def test_the_product_is_moved_and_the_ticket_closed_as_fixed(
     assert response.json()["status"] == "closed-fixed"
     args, kwargs = off_update[0]
     # Sent to the server the product is on now, which moves it on save.
-    assert args[:4] == (BARCODE, {"product_type": "beauty"}, "off", "a-session-cookie")
+    assert args[:4] == (BARCODE, {"product_type": "beauty"}, "off", SESSION.credentials)
     assert kwargs["comment"] == "a shampoo"
     # The reason for the move is also kept on the ticket, as a comment
     # recorded just before the close.

@@ -9,8 +9,9 @@ number a flag was raised on, which pins the product version the flagger saw.
 The write part performs the moderation actions a moderator triggers from
 NutriPatrol -- deleting and moving images, deleting a product, editing its
 fields. They all run *on behalf of* the moderator: their Open Food Facts
-session cookie is forwarded, so Open Food Facts applies its own permission
-checks and attributes the edit to them rather than to NutriPatrol.
+credentials -- the session cookie, or the Keycloak access token -- are
+forwarded, so Open Food Facts applies its own permission checks and attributes
+the edit to them rather than to NutriPatrol.
 """
 
 import logging
@@ -36,6 +37,28 @@ TIMEOUT = (2, 5)
 # Open Food Facts saves a full product revision before answering, so give them
 # room -- but still bounded, a moderator is waiting in front of the UI.
 WRITE_TIMEOUT = (5, 30)
+
+
+class OFFCredentials(NamedTuple):
+    """What we act on Open Food Facts with, on a moderator's behalf.
+
+    Exactly one of the two is set, depending on how the moderator signed in to
+    NutriPatrol: the legacy Open Food Facts `session` cookie, or an access
+    token from the Open Food Facts Keycloak (openfoodfacts-auth). Product
+    Opener accepts either on every endpoint we write to, the /cgi/ scripts
+    included.
+    """
+
+    session_cookie: str | None = None
+    access_token: str | None = None
+
+    def cookies(self) -> dict[str, str]:
+        return {"session": self.session_cookie} if self.session_cookie else {}
+
+    def headers(self) -> dict[str, str]:
+        if self.access_token:
+            return {"Authorization": f"Bearer {self.access_token}"}
+        return {}
 
 
 class OFFAPIError(Exception):
@@ -264,18 +287,18 @@ def _base_url(flavor: Flavor | str) -> str:
 def _request(
     method: str,
     url: str,
-    session_cookie: str,
+    credentials: OFFCredentials,
     *,
     data: dict | None = None,
     json: dict | None = None,
 ) -> requests.Response:
-    """Send a request as the moderator owning `session_cookie`.
+    """Send a request as the moderator owning `credentials`.
 
     Redirects are deliberately not followed. Open Food Facts answers all the
     endpoints we call directly, so a redirect means something else happened --
     the session was not accepted and we are being sent to the login page, or
     the product lives on another flavor's server. Following it would forward
-    the moderator's session cookie to whatever the redirect points at.
+    the moderator's credentials to whatever the redirect points at.
     """
     try:
         return requests.request(
@@ -283,8 +306,8 @@ def _request(
             url,
             data=data,
             json=json,
-            cookies={"session": session_cookie},
-            headers={"User-Agent": USER_AGENT},
+            cookies=credentials.cookies(),
+            headers={"User-Agent": USER_AGENT, **credentials.headers()},
             timeout=WRITE_TIMEOUT,
             allow_redirects=False,
         )
@@ -343,7 +366,7 @@ def move_images(
     imgids: list[int],
     move_to: str,
     flavor: Flavor | str,
-    session_cookie: str,
+    credentials: OFFCredentials,
     copy_data: bool = False,
 ) -> dict:
     """Move uploaded images of a product to another product, or to the trash.
@@ -364,7 +387,7 @@ def move_images(
     response = _request(
         "POST",
         url,
-        session_cookie,
+        credentials,
         data={
             "code": barcode,
             "imgids": ",".join(str(imgid) for imgid in imgids),
@@ -389,17 +412,17 @@ def delete_images(
     barcode: str,
     imgids: list[int],
     flavor: Flavor | str,
-    session_cookie: str,
+    credentials: OFFCredentials,
 ) -> dict:
     """Delete uploaded images of a product, by moving them to the trash."""
-    return move_images(barcode, imgids, "trash", flavor, session_cookie)
+    return move_images(barcode, imgids, "trash", flavor, credentials)
 
 
 def delete_product(
     barcode: str,
     comment: str,
     flavor: Flavor | str,
-    session_cookie: str,
+    credentials: OFFCredentials,
 ) -> None:
     """Delete a product page.
 
@@ -410,7 +433,7 @@ def delete_product(
     response = _request(
         "POST",
         url,
-        session_cookie,
+        credentials,
         data={
             "type": "delete",
             "action": "process",
@@ -428,7 +451,7 @@ def change_barcode(
     barcode: str,
     new_barcode: str,
     flavor: Flavor | str,
-    session_cookie: str,
+    credentials: OFFCredentials,
 ) -> dict:
     """Change the barcode of a product.
 
@@ -439,7 +462,7 @@ def change_barcode(
     response = _request(
         "POST",
         url,
-        session_cookie,
+        credentials,
         data={"code": barcode, "new_code": new_barcode},
     )
     _check_response(response)
@@ -476,7 +499,7 @@ def update_product(
     barcode: str,
     fields: dict[str, Any],
     flavor: Flavor | str,
-    session_cookie: str,
+    credentials: OFFCredentials,
     comment: str | None = None,
     lc: str = "en",
 ) -> dict:
@@ -494,7 +517,7 @@ def update_product(
     body: dict[str, Any] = {"lc": lc, "fields": "updated", "product": fields}
     if comment:
         body["comment"] = comment
-    response = _request("PATCH", url, session_cookie, json=body)
+    response = _request("PATCH", url, credentials, json=body)
 
     _check_not_redirected(response)
     # Unlike the CGI endpoints, API v3 does set a meaningful HTTP status, and

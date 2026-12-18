@@ -129,6 +129,8 @@ jobs:
           # Expose PostgreSQL locally on port 5434
           echo "POSTGRES_EXPOSE=127.0.0.1:5434" >> .env
           echo "AUTH_BEARER_TOKEN_ROBOTOFF=${{ secrets.AUTH_BEARER_TOKEN_ROBOTOFF }}" >> .env
+          # Accept access tokens from the Open Food Facts Keycloak (openfoodfacts-auth)
+          echo "KEYCLOAK_ISSUER=https://auth.openfoodfacts.${{ env.OFF_TLD }}/realms/openfoodfacts" >> .env
 
     - name: Create Docker volumes
       uses: appleboy/ssh-action@master
