@@ -7,9 +7,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
     '.github/workflows/auto-assign-pr.yml':
         - 'toshimaru/auto-author-assign@v3.1.1'
-    '.github/workflows/codeql.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'github/codeql-action@v4.39.5'
     '.github/workflows/container-build.yml':
         - 'actions/checkout@v7.0.1'
         - 'docker/build-push-action@v7.4.0'
@@ -99,11 +96,6 @@ dependencies:
         commit: 'sha1-36ec3b43d55fdebbec9dbff9ce1578f4b2f3ad45'
         owner_id: 1144727
         repo_id: 245840304
-    'github/codeql-action@v4.39.5':
-        ref: 'v4.39.5'
-        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
-        owner_id: 9919
-        repo_id: 259445878
     'googleapis/release-please-action@v5.0.0':
         ref: 'v5.0.0'
         commit: 'sha1-45996ed1f6d02564a971a2fa1b5860e934307cf7'
